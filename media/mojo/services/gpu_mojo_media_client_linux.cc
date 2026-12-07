@@ -11,18 +11,27 @@
 #include "media/base/audio_encoder.h"
 #include "media/base/media_log.h"
 #include "media/base/media_switches.h"
+#include "media/gpu/buildflags.h"
 #include "media/gpu/chromeos/mailbox_video_frame_converter.h"
 #include "media/gpu/chromeos/platform_video_frame_pool.h"
 #include "media/gpu/chromeos/video_decoder_pipeline.h"
+#include "media/media_buildflags.h"
 #include "ui/gfx/buffer_types.h"
 
 namespace media {
 
 namespace {
 
+// The AR24 ImageProcessor path does not produce frames with V4L2 decoders, so
+// import NV12 directly whenever the GL stack supports it.
 BASE_FEATURE(kAcceleratedVideoDecodeLinuxZeroCopyGL,
              "AcceleratedVideoDecodeLinuxZeroCopyGL",
+#if BUILDFLAG(ENABLE_LINUX_HW_VIDEO_CODECS_BY_DEFAULT) && \
+    BUILDFLAG(USE_V4L2_CODEC)
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#else
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
 
 VideoDecoderType GetPreferredLinuxDecoderImplementation() {
   // VaapiVideoDecoder flag is required for VaapiVideoDecoder.
