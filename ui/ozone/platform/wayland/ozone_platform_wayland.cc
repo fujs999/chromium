@@ -209,6 +209,9 @@ class OzonePlatformWayland : public OzonePlatform,
                              GetFourCCFormatFromBufferFormat(format))) {
         return false;
       }
+      return gfx::ClientNativePixmapDmaBuf::IsConfigurationSupported(format,
+                                                                     usage) &&
+             buffer_manager_->CanAllocateNativePixmap(format, usage);
     } else {
       if (supported_buffer_formats_.find(format) ==
           supported_buffer_formats_.end()) {

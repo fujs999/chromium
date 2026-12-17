@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <utility>
 
+#include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
@@ -20,6 +22,7 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/buffer_types.h"
 #include "ui/gfx/frame_data.h"
 #include "ui/gfx/native_widget_types.h"
 #include "ui/ozone/platform/wayland/common/wayland_util.h"
@@ -149,6 +152,13 @@ class WaylandBufferManagerGpu : public ozone::mojom::WaylandBufferManagerGpu {
 #if defined(WAYLAND_GBM)
   // Returns a gbm_device based on a DRM render node.
   GbmDevice* GetGbmDevice();
+
+  // Returns whether a native pixmap with |format| and |usage| can really be
+  // allocated and, for CPU-mappable usages, mapped for writing. Some gbm
+  // implementations claim support in gbm_device_is_format_supported() but
+  // fail to allocate, so this does a test allocation. Results are cached.
+  bool CanAllocateNativePixmap(gfx::BufferFormat format,
+                               gfx::BufferUsage usage);
 #endif
 
   bool supports_acquire_fence() const { return supports_acquire_fence_; }
@@ -250,6 +260,11 @@ class WaylandBufferManagerGpu : public ozone::mojom::WaylandBufferManagerGpu {
   // this variable to true must set own instance of the GbmDevice. See the
   // CreateSurfaceCheckGbm for example.
   bool use_fake_gbm_device_for_test_ = false;
+
+  // Results of CanAllocateNativePixmap(), which may be called from any thread.
+  base::Lock native_pixmap_probe_lock_;
+  base::flat_map<std::pair<gfx::BufferFormat, gfx::BufferUsage>, bool>
+      native_pixmap_probe_results_ GUARDED_BY(native_pixmap_probe_lock_);
 #endif
   // Whether Wayland server allows buffer submission with acquire fence.
   bool supports_acquire_fence_ = false;

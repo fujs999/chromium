@@ -37,6 +37,40 @@ GbmPixmapWayland::~GbmPixmapWayland() {
     buffer_manager_->DestroyBuffer(buffer_id_);
 }
 
+// static
+std::unique_ptr<GbmBuffer> GbmPixmapWayland::CreateGbmBuffer(
+    WaylandBufferManagerGpu* buffer_manager,
+    const gfx::Size& size,
+    gfx::BufferFormat format,
+    gfx::BufferUsage usage) {
+  auto* gbm_device = buffer_manager->GetGbmDevice();
+  if (!gbm_device)
+    return nullptr;
+
+  const uint32_t fourcc_format = GetFourCCFormatFromBufferFormat(format);
+  const uint32_t gbm_flags = ui::BufferUsageToGbmFlags(usage);
+  auto modifiers = buffer_manager->GetModifiersForBufferFormat(format);
+
+  // Create buffer object without format modifiers unless they are explicitly
+  // advertised by the Wayland compositor, via linux-dmabuf protocol.
+  if (modifiers.empty()) {
+    return gbm_device->CreateBuffer(fourcc_format, size, gbm_flags);
+  }
+
+  // When buffer |usage| implies on GBM_BO_USE_LINEAR, pass in
+  // DRM_FORMAT_MOD_LINEAR, i.e: no tiling, when creating gbm buffers,
+  // otherwise it fails to create BOs.
+  // As suggested in the comments the usage |GBM_BO_USE_FRONT_RENDERING|
+  // should not be mixed with frame buffer compression. Until we have a
+  // mechanism for determine which modifiers produce artifacts we should
+  // default |DRM_FORMAT_MOD_LINEAR| here.
+  if (gbm_flags & GBM_BO_USE_LINEAR || gbm_flags & GBM_BO_USE_FRONT_RENDERING) {
+    modifiers = {DRM_FORMAT_MOD_LINEAR};
+  }
+  return gbm_device->CreateBufferWithModifiers(fourcc_format, size, gbm_flags,
+                                               modifiers);
+}
+
 bool GbmPixmapWayland::InitializeBuffer(
     gfx::AcceleratedWidget widget,
     gfx::Size size,
@@ -50,34 +84,7 @@ bool GbmPixmapWayland::InitializeBuffer(
 
   widget_ = widget;
 
-  auto* gbm_device = buffer_manager_->GetGbmDevice();
-  if (!gbm_device)
-    return false;
-
-  const uint32_t fourcc_format = GetFourCCFormatFromBufferFormat(format);
-  const uint32_t gbm_flags = ui::BufferUsageToGbmFlags(usage);
-  auto modifiers = buffer_manager_->GetModifiersForBufferFormat(format);
-
-  // Create buffer object without format modifiers unless they are explicitly
-  // advertised by the Wayland compositor, via linux-dmabuf protocol.
-  if (modifiers.empty()) {
-    gbm_bo_ = gbm_device->CreateBuffer(fourcc_format, size, gbm_flags);
-  } else {
-    // When buffer |usage| implies on GBM_BO_USE_LINEAR, pass in
-    // DRM_FORMAT_MOD_LINEAR, i.e: no tiling, when creating gbm buffers,
-    // otherwise it fails to create BOs.
-    // As suggested in the comments the usage |GBM_BO_USE_FRONT_RENDERING|
-    // should not be mixed with frame buffer compression. Until we have a
-    // mechanism for determine which modifiers produce artifacts we should
-    // default |DRM_FORMAT_MOD_LINEAR| here.
-    if (gbm_flags & GBM_BO_USE_LINEAR ||
-        gbm_flags & GBM_BO_USE_FRONT_RENDERING) {
-      modifiers = {DRM_FORMAT_MOD_LINEAR};
-    }
-    gbm_bo_ = gbm_device->CreateBufferWithModifiers(fourcc_format, size,
-                                                    gbm_flags, modifiers);
-  }
-
+  gbm_bo_ = CreateGbmBuffer(buffer_manager_, size, format, usage);
   if (!gbm_bo_) {
     LOG(ERROR) << "Cannot create bo with format= "
                << gfx::BufferFormatToString(format)

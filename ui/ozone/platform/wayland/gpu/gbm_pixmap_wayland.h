@@ -29,6 +29,14 @@ class GbmPixmapWayland : public gfx::NativePixmap {
   GbmPixmapWayland(const GbmPixmapWayland&) = delete;
   GbmPixmapWayland& operator=(const GbmPixmapWayland&) = delete;
 
+  // Allocates a buffer object with the same flags and modifiers that
+  // InitializeBuffer() uses. Returns nullptr on failure.
+  static std::unique_ptr<GbmBuffer> CreateGbmBuffer(
+      WaylandBufferManagerGpu* buffer_manager,
+      const gfx::Size& size,
+      gfx::BufferFormat format,
+      gfx::BufferUsage usage);
+
   // Creates a buffer object and initializes the pixmap buffer.
   // |visible_area_size| represents a 'visible size', i.e., a buffer
   // of size |size| may actually contain visible data only in the

@@ -23,11 +23,60 @@
 #include "ui/ozone/public/overlay_plane.h"
 
 #if defined(WAYLAND_GBM)
+#include <sys/mman.h>
+
+#include "base/logging.h"
+#include "ui/gfx/buffer_format_util.h"
+#include "ui/gfx/buffer_usage_util.h"
+#include "ui/gfx/linux/gbm_buffer.h"
 #include "ui/gfx/linux/gbm_wrapper.h"  // nogncheck
 #include "ui/ozone/platform/wayland/common/drm_render_node_handle.h"
+#include "ui/ozone/platform/wayland/gpu/gbm_pixmap_wayland.h"
 #endif
 
 namespace ui {
+
+#if defined(WAYLAND_GBM)
+namespace {
+
+// Usages for which ClientNativePixmapFactoryDmabuf maps the planes with
+// PROT_READ | PROT_WRITE in the client process.
+bool IsCpuMappableUsage(gfx::BufferUsage usage) {
+  switch (usage) {
+    case gfx::BufferUsage::SCANOUT_CAMERA_READ_WRITE:
+    case gfx::BufferUsage::CAMERA_AND_CPU_READ_WRITE:
+    case gfx::BufferUsage::SCANOUT_CPU_READ_WRITE:
+    case gfx::BufferUsage::GPU_READ_CPU_READ_WRITE:
+    case gfx::BufferUsage::SCANOUT_VEA_CPU_READ:
+    case gfx::BufferUsage::SCANOUT_FRONT_RENDERING:
+    case gfx::BufferUsage::VEA_READ_CAMERA_AND_CPU_READ_WRITE:
+      return true;
+    case gfx::BufferUsage::GPU_READ:
+    case gfx::BufferUsage::SCANOUT:
+    case gfx::BufferUsage::SCANOUT_VDA_WRITE:
+    case gfx::BufferUsage::PROTECTED_SCANOUT:
+    case gfx::BufferUsage::PROTECTED_SCANOUT_VDA_WRITE:
+      return false;
+  }
+}
+
+// Some kernels drop O_RDWR when exporting dma-bufs, which makes writable
+// mappings in the client process fail with EACCES.
+bool CanMapPlanesForWriting(const GbmBuffer& buffer) {
+  for (size_t i = 0; i < buffer.GetNumPlanes(); ++i) {
+    const size_t size = buffer.GetPlaneOffset(i) + buffer.GetPlaneSize(i);
+    void* data = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                      buffer.GetPlaneFd(i), 0);
+    if (data == MAP_FAILED) {
+      return false;
+    }
+    munmap(data, size);
+  }
+  return true;
+}
+
+}  // namespace
+#endif  // defined(WAYLAND_GBM)
 
 WaylandBufferManagerGpu::WaylandBufferManagerGpu()
     : WaylandBufferManagerGpu(base::FilePath()) {}
@@ -85,6 +134,12 @@ void WaylandBufferManagerGpu::Initialize(
     gpu_thread_runner_ = base::SingleThreadTaskRunner::GetCurrentDefault();
 
   supported_buffer_formats_with_modifiers_ = buffer_formats_with_modifiers;
+#if defined(WAYLAND_GBM)
+  {
+    base::AutoLock auto_lock(native_pixmap_probe_lock_);
+    native_pixmap_probe_results_.clear();
+  }
+#endif
   supports_viewporter_ = supports_viewporter;
   supports_acquire_fence_ = supports_acquire_fence;
   supports_dmabuf_ = supports_dma_buf;
@@ -341,6 +396,30 @@ GbmDevice* WaylandBufferManagerGpu::GetGbmDevice() {
     return nullptr;
   }
   return gbm_device_.get();
+}
+
+bool WaylandBufferManagerGpu::CanAllocateNativePixmap(gfx::BufferFormat format,
+                                                      gfx::BufferUsage usage) {
+  base::AutoLock auto_lock(native_pixmap_probe_lock_);
+  const auto key = std::make_pair(format, usage);
+  auto it = native_pixmap_probe_results_.find(key);
+  if (it != native_pixmap_probe_results_.end()) {
+    return it->second;
+  }
+
+  // Use 2x2 so that subsampled YUV formats get properly tested.
+  std::unique_ptr<GbmBuffer> buffer = GbmPixmapWayland::CreateGbmBuffer(
+      this, gfx::Size(2, 2), format, usage);
+  bool supported = !!buffer;
+  if (supported && IsCpuMappableUsage(usage)) {
+    supported = CanMapPlanesForWriting(*buffer);
+  }
+  VLOG_IF(1, !supported) << "Native pixmap not supported: format="
+                         << gfx::BufferFormatToString(format)
+                         << " usage=" << gfx::BufferUsageToString(usage)
+                         << (buffer ? " (not writable)" : " (allocation failed)");
+  native_pixmap_probe_results_.emplace(key, supported);
+  return supported;
 }
 #endif  // defined(WAYLAND_GBM)
 
