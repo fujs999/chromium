@@ -64,6 +64,8 @@
 #include "mojo/public/cpp/base/shared_memory_version.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "ui/base/ozone_buildflags.h"
+#include "ui/gfx/buffer_format_util.h"
+#include "ui/gfx/buffer_usage_util.h"
 #include "ui/gl/gl_context.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/gl/gl_utils.h"
@@ -488,7 +490,19 @@ void GpuChannelMessageFilter::CreateGpuMemoryBuffer(
   if (IsNativeBufferSupported(buffer_format, buffer_usage)) {
     handle = gpu_memory_buffer_factory_->CreateNativeGmbHandle(
         MappableSIClientGmbId::kGpuChannel, size, buffer_format, buffer_usage);
-  } else {
+    if (handle.is_null()) {
+      // Some drivers (e.g. Rockchip libgbm) report a format as supported but
+      // fail to allocate it with the requested usage. Stop trying native
+      // allocation for this configuration and fall back to shared memory.
+      LOG(WARNING) << "Native buffer allocation failed for format="
+                   << gfx::BufferFormatToString(buffer_format)
+                   << " usage=" << gfx::BufferUsageToString(buffer_usage)
+                   << ", falling back to shared memory.";
+      supported_gmb_configurations_.erase(
+          gfx::BufferUsageAndFormat(buffer_usage, buffer_format));
+    }
+  }
+  if (handle.is_null()) {
     if (gpu::GpuMemoryBufferImplSharedMemory::IsUsageSupported(buffer_usage) &&
         gpu::GpuMemoryBufferImplSharedMemory::IsSizeValidForFormat(
             size, buffer_format)) {
